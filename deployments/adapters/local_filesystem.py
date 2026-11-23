@@ -1530,7 +1530,7 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
         # Резервная копия должна принадлежать операции
         # именно этого целевого окружения.
         backup_target_id = (
-            backup.operation.ticket.deployment_target_id
+            backup.operation.change_ticket.deployment_target_id
         )
 
         if backup_target_id != self.target.pk:

@@ -1,0 +1,11 @@
+{
+  "environment": "laboratory",
+  "catalog": {
+    "allow_export": true,
+    "show_preservation_status": true,
+    "search_enabled": true
+  },
+  "logging": {
+    "level": "INFO"
+  }
+}
