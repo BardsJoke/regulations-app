@@ -1018,3 +1018,343 @@ class ChangeTicketMultiRolePermissionTests(TestCase):
                 self.other_ticket.pk,
             },
         )
+
+
+class PreflightTests(TestCase):
+    """Тесты предварительной проверки карточки изменения."""
+
+    def setUp(self):
+        import tempfile
+        import uuid
+        from pathlib import Path
+
+        from django.test import override_settings
+
+        from access.models import ModuleRole, RoleAssignment
+        from catalogs.models import (
+            CardStatus,
+            CardStatusCode,
+            MuseumSoftware,
+            SoftwareType,
+        )
+        from deployments.models import (
+            DeploymentAdapterType,
+            DeploymentEnvironment,
+            DeploymentTarget,
+        )
+
+        # золированное временное хранилище файлов.
+        self.media_tmp = tempfile.TemporaryDirectory(
+            prefix="preflight-media-"
+        )
+        self.media_settings = override_settings(
+            MEDIA_ROOT=self.media_tmp.name
+        )
+        self.media_settings.enable()
+        self.addCleanup(self.media_settings.disable)
+        self.addCleanup(self.media_tmp.cleanup)
+
+        self.work_tmp = tempfile.TemporaryDirectory(
+            prefix="preflight-work-"
+        )
+        self.addCleanup(self.work_tmp.cleanup)
+
+        self.release_dir = Path(self.work_tmp.name) / "installed"
+        self.release_dir.mkdir()
+        (self.release_dir / "application.txt").write_text(
+            "installed version 1.0",
+            encoding="utf-8",
+        )
+
+        self.executor = User.objects.create_user(
+            username="preflight_executor",
+            email="preflight_executor@example.test",
+            password="test-password",
+        )
+        self.approver = User.objects.create_user(
+            username="preflight_approver",
+            email="preflight_approver@example.test",
+            password="test-password",
+        )
+
+        RoleAssignment.objects.create(
+            user=self.executor,
+            role=ModuleRole.EXECUTOR,
+        )
+
+        software_type = SoftwareType.objects.create(
+            name=f"Preflight test type {uuid.uuid4().hex[:8]}",
+        )
+
+        self.software = MuseumSoftware.objects.create(
+            software_type=software_type,
+            name=f"Preflight test software {uuid.uuid4().hex[:8]}",
+            current_version="1.0",
+        )
+
+        self.target = DeploymentTarget.objects.create(
+            software=self.software,
+            name="Preflight test target",
+            environment=DeploymentEnvironment.TEST,
+            adapter_type=DeploymentAdapterType.LOCAL_FILESYSTEM,
+            config_key=f"tests.preflight_{uuid.uuid4().hex}",
+            is_active=True,
+        )
+
+        self.approved_status = CardStatus.objects.get(
+            code=CardStatusCode.APPROVED,
+        )
+
+    @staticmethod
+    def make_zip(version="2.0"):
+        import io
+        import json
+        import zipfile
+
+        buffer = io.BytesIO()
+
+        with zipfile.ZipFile(
+            buffer,
+            mode="w",
+            compression=zipfile.ZIP_DEFLATED,
+        ) as archive:
+            archive.writestr(
+                "manifest.json",
+                json.dumps({"version": version}),
+            )
+            archive.writestr(
+                "application.txt",
+                "test application payload",
+            )
+
+        return buffer.getvalue()
+
+    def create_ticket(self, payload=None, zip_version="2.0"):
+        import hashlib
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.utils import timezone
+
+        from catalogs.models import (
+            SoftwarePackage,
+            SoftwarePackageStatus,
+        )
+        from changes.models import ChangeTicket
+
+        if payload is None:
+            payload = self.make_zip(zip_version)
+
+        digest = hashlib.sha256(payload).hexdigest()
+
+        package = SoftwarePackage.objects.create(
+            software=self.software,
+            version="2.0",
+            package_file=SimpleUploadedFile(
+                "preflight-package.zip",
+                payload,
+                content_type="application/zip",
+            ),
+            original_filename="preflight-package.zip",
+            sha256=digest,
+            size_bytes=len(payload),
+            manifest={"version": "2.0"},
+            status=SoftwarePackageStatus.VALID,
+            uploaded_by=self.executor,
+            verified_at=timezone.now(),
+        )
+
+        ticket = ChangeTicket.objects.create(
+            software=self.software,
+            deployment_target=self.target,
+            software_package=package,
+            created_by=self.executor,
+            approved_by=self.approver,
+            status=self.approved_status,
+            source_version="1.0",
+            target_version="2.0",
+            risks="Тест предварительной проверки",
+            package_file=package.package_file.name,
+            expected_sha256=digest,
+        )
+
+        return ticket
+
+    def build_adapter(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from deployments.adapters.local_filesystem import (
+            LocalFilesystemAdapter,
+        )
+
+        # Создаём экземпляр адаптера без загрузки реальной конфигурации
+        # и без подключения к настоящей целевой установке.
+        adapter = object.__new__(LocalFilesystemAdapter)
+        adapter.target = self.target
+        adapter.root = Path(self.work_tmp.name)
+
+        adapter.archive_limits = {
+            "max_entries": 1000,
+            "max_file_size": 100 * 1024 * 1024,
+            "max_total_size": 500 * 1024 * 1024,
+            "max_compression_ratio": 200,
+            "max_manifest_size": 1024 * 1024,
+        }
+
+        adapter.inspect = lambda: SimpleNamespace(
+            installed=True,
+            current_version="1.0",
+            release_path=str(self.release_dir),
+        )
+
+        return adapter
+
+    def run_preflight_for_test(self, ticket, *, enough_space=True):
+        from unittest.mock import patch
+
+        from changes.preflight import run_preflight
+
+        adapter = self.build_adapter()
+
+        disk_result = (
+            enough_space,
+            [
+                "Тестовая проверка свободного места: "
+                + ("достаточно" if enough_space else "недостаточно")
+            ],
+        )
+
+        with (
+            patch(
+                "changes.preflight.get_deployment_adapter",
+                return_value=adapter,
+            ),
+            patch(
+                "changes.preflight._check_disk_space",
+                return_value=disk_result,
+            ),
+        ):
+            return run_preflight(
+                ticket_id=ticket.pk,
+                actor=self.executor,
+            )
+
+    def test_preflight_success(self):
+        from changes.models import (
+            CompatibilityStatus,
+            ResourcesCheckStatus,
+        )
+
+        ticket = self.create_ticket()
+
+        report = self.run_preflight_for_test(ticket)
+
+        self.assertTrue(report.can_start)
+        self.assertEqual(
+            report.compatibility_status,
+            CompatibilityStatus.COMPATIBLE,
+        )
+        self.assertEqual(
+            report.resources_status,
+            ResourcesCheckStatus.SUFFICIENT,
+        )
+
+        ticket.refresh_from_db()
+
+        self.assertEqual(
+            ticket.compatibility_status,
+            CompatibilityStatus.COMPATIBLE,
+        )
+        self.assertEqual(
+            ticket.resources_check_status,
+            ResourcesCheckStatus.SUFFICIENT,
+        )
+
+    def test_preflight_rejects_damaged_zip(self):
+        from changes.models import (
+            CompatibilityStatus,
+            ResourcesCheckStatus,
+        )
+
+        ticket = self.create_ticket(
+            payload=b"This is not a valid ZIP archive",
+        )
+
+        report = self.run_preflight_for_test(ticket)
+
+        self.assertFalse(report.can_start)
+        self.assertEqual(
+            report.compatibility_status,
+            CompatibilityStatus.INCOMPATIBLE,
+        )
+        self.assertEqual(
+            report.resources_status,
+            ResourcesCheckStatus.NOT_CHECKED,
+        )
+        self.assertIn(
+            "е удалось прочитать установочный ZIP-пакет",
+            " ".join(report.messages),
+        )
+
+        ticket.refresh_from_db()
+
+        self.assertEqual(
+            ticket.compatibility_status,
+            CompatibilityStatus.INCOMPATIBLE,
+        )
+
+    def test_preflight_rejects_zip_version_mismatch(self):
+        from changes.models import CompatibilityStatus
+
+        ticket = self.create_ticket(zip_version="9.9")
+
+        report = self.run_preflight_for_test(ticket)
+
+        self.assertFalse(report.can_start)
+        self.assertEqual(
+            report.compatibility_status,
+            CompatibilityStatus.INCOMPATIBLE,
+        )
+        self.assertIn("9.9", " ".join(report.messages))
+
+        ticket.refresh_from_db()
+
+        self.assertEqual(
+            ticket.compatibility_status,
+            CompatibilityStatus.INCOMPATIBLE,
+        )
+
+    def test_preflight_rejects_insufficient_disk_space(self):
+        from changes.models import (
+            CompatibilityStatus,
+            ResourcesCheckStatus,
+        )
+
+        ticket = self.create_ticket()
+
+        report = self.run_preflight_for_test(
+            ticket,
+            enough_space=False,
+        )
+
+        # акет совместим, но запуск запрещён из-за недостатка места.
+        self.assertEqual(
+            report.compatibility_status,
+            CompatibilityStatus.COMPATIBLE,
+        )
+        self.assertEqual(
+            report.resources_status,
+            ResourcesCheckStatus.INSUFFICIENT,
+        )
+        self.assertFalse(report.can_start)
+
+        ticket.refresh_from_db()
+
+        self.assertEqual(
+            ticket.compatibility_status,
+            CompatibilityStatus.COMPATIBLE,
+        )
+        self.assertEqual(
+            ticket.resources_check_status,
+            ResourcesCheckStatus.INSUFFICIENT,
+        )

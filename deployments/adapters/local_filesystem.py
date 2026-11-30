@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 import stat
 import tempfile
 import uuid
@@ -91,6 +93,7 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
         self.current_pointer = self.root / self.CURRENT_POINTER_NAME
 
         self.healthcheck_file = self._load_healthcheck_file()
+        self.healthcheck_timeout_seconds = self._load_healthcheck_timeout()
         self.archive_limits = self._load_archive_limits()
 
         self._check_backup_storage_location()
@@ -203,6 +206,21 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
             raise DeploymentConfigurationError(
                 "Некорректный healthcheck_file в конфигурации."
             ) from exc
+
+    def _load_healthcheck_timeout(self) -> float:
+        value = self.config.get("healthcheck_timeout_seconds", 10)
+
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise DeploymentConfigurationError(
+                "healthcheck_timeout_seconds ?????? ???? ??????."
+            )
+
+        if not 0.1 <= value <= 60:
+            raise DeploymentConfigurationError(
+                "????-??? Health Check ?????? ???? ?? 0.1 ?? 60 ??????."
+            )
+
+        return float(value)
 
     def _load_archive_limits(self) -> dict[str, int]:
         defaults = {
@@ -999,18 +1017,139 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
     # Контракт BaseDeploymentAdapter: deploy
     # ==========================================================
 
+    def _restore_pointer_after_failed_deploy(
+        self,
+        *,
+        failed_release_id: str,
+        previous_pointer: bytes | None,
+    ) -> None:
+        """
+        озвращает предыдущий current.json после неудачного развёртывания.
+
+        зменяет указатель только в том случае, если он всё ещё
+        указывает на релиз, созданный неудачной попыткой.
+        """
+
+        if self.current_pointer.is_symlink():
+            raise DeploymentAdapterError(
+                "ельзя безопасно восстановить указатель: "
+                "current.json является символической ссылкой."
+            )
+
+        if self.current_pointer.exists():
+            current_data = self._read_json_file(
+                self.current_pointer
+            )
+            current_release_id = current_data.get("release_id")
+        else:
+            current_release_id = None
+
+        # ругой релиз уже стал активным. е перезаписываем его указатель.
+        if current_release_id not in (None, failed_release_id):
+            return
+
+        if previous_pointer is None:
+            if current_release_id == failed_release_id:
+                # овторно проверяем указатель перед удалением.
+                latest_data = self._read_json_file(
+                    self.current_pointer
+                )
+
+                if latest_data.get("release_id") == failed_release_id:
+                    self.current_pointer.unlink()
+
+            return
+
+        temporary_path = (
+            self.root
+            / f".current-restore-{uuid.uuid4().hex}.tmp"
+        )
+
+        try:
+            with temporary_path.open(
+                "xb"
+            ) as destination:
+                destination.write(previous_pointer)
+                destination.flush()
+                os.fsync(destination.fileno())
+
+            # овторная проверка перед атомарным восстановлением.
+            if self.current_pointer.is_symlink():
+                raise DeploymentAdapterError(
+                    "current.json стал символической ссылкой."
+                )
+
+            if self.current_pointer.exists():
+                latest_data = self._read_json_file(
+                    self.current_pointer
+                )
+                latest_release_id = latest_data.get("release_id")
+            else:
+                latest_release_id = None
+
+            if latest_release_id not in (
+                None,
+                failed_release_id,
+            ):
+                return
+
+            os.replace(
+                temporary_path,
+                self.current_pointer,
+            )
+
+        except DeploymentAdapterError:
+            raise
+        except OSError as exc:
+            raise DeploymentAdapterError(
+                "е удалось атомарно восстановить предыдущий current.json."
+            ) from exc
+        finally:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def deploy(self, ticket) -> DeploymentActionResult:
         """
-        Устанавливает пакет в новый каталог releases.
+        станавливает пакет в новый каталог releases.
 
         Существующая версия не перезаписывается.
-        После успешной распаковки переключается current.json.
+        ри ошибке после публикации нового релиза
+        предыдущий current.json восстанавливается.
         """
 
         preflight = self.preflight_package(ticket)
 
         self.root.mkdir(parents=True, exist_ok=True)
         self.releases_root.mkdir(parents=True, exist_ok=True)
+
+        # Сохраняем точное содержимое предыдущего указателя.
+        previous_pointer = None
+
+        if self.current_pointer.is_symlink():
+            raise DeploymentAdapterError(
+                "current.json не должен быть символической ссылкой."
+            )
+
+        if self.current_pointer.exists():
+            try:
+                if not self.current_pointer.is_file():
+                    raise DeploymentAdapterError(
+                        "current.json не является обычным файлом."
+                    )
+
+                previous_pointer = self.current_pointer.read_bytes()
+
+                # роверяем, что предыдущий указатель корректен.
+                self._read_json_file(self.current_pointer)
+
+            except DeploymentAdapterError:
+                raise
+            except OSError as exc:
+                raise DeploymentAdapterError(
+                    "е удалось сохранить предыдущий current.json."
+                ) from exc
 
         release_id = f"{self.RELEASE_ID_PREFIX}{uuid.uuid4().hex}"
 
@@ -1020,7 +1159,10 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
         final_release_path = self.releases_root / release_id
 
         try:
-            staging_path.mkdir(parents=False, exist_ok=False)
+            staging_path.mkdir(
+                parents=False,
+                exist_ok=False,
+            )
 
             with ticket.package_file.open("rb") as source:
                 with zipfile.ZipFile(source, "r") as archive:
@@ -1040,10 +1182,10 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                 version=preflight.version,
             )
 
-            # staging и releases находятся на одной файловой системе.
-            # Переименование каталога не затрагивает активную версию.
+            # убликуем новый каталог, не меняя старый релиз.
             os.replace(staging_path, final_release_path)
 
+            # томарно переключаем активную версию.
             self._write_current_pointer(
                 release_id=release_id,
                 version=preflight.version,
@@ -1057,31 +1199,69 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                 or inspection.current_version != preflight.version
             ):
                 raise DeploymentAdapterError(
-                    "После установки проверка активной версии не пройдена."
+                    "осле установки проверка активной версии не пройдена."
                 )
 
-        except DeploymentAdapterError:
+        except Exception as exc:
+            # Сначала восстанавливаем указатель.
+            # о успешного восстановления новый релиз не удаляем.
+            try:
+                self._restore_pointer_after_failed_deploy(
+                    failed_release_id=release_id,
+                    previous_pointer=previous_pointer,
+                )
+
+            except Exception as rollback_error:
+                raise DeploymentAdapterError(
+                    "азвёртывание завершилось ошибкой. "
+                    "е удалось безопасно восстановить предыдущий "
+                    "current.json. овый каталог оставлен "
+                    "для сохранения целостности установки."
+                ) from rollback_error
+
+            # казатель уже восстановлен или больше не указывает
+            # на наш релиз. Теперь можно удалить неиспользуемый каталог.
+            if final_release_path.exists():
+                try:
+                    shutil.rmtree(final_release_path)
+                except OSError as cleanup_error:
+                    raise DeploymentAdapterError(
+                        "редыдущая версия восстановлена, но не удалось "
+                        "удалить неиспользуемый каталог нового релиза."
+                    ) from cleanup_error
+
+            if isinstance(exc, DeploymentAdapterError):
+                raise
+
+            if isinstance(
+                exc,
+                (
+                    OSError,
+                    zipfile.BadZipFile,
+                    RuntimeError,
+                    ValueError,
+                ),
+            ):
+                raise DeploymentAdapterError(
+                    "е удалось выполнить развёртывание пакета."
+                ) from exc
+
             raise
-        except (
-            OSError,
-            zipfile.BadZipFile,
-            RuntimeError,
-            ValueError,
-        ) as exc:
-            raise DeploymentAdapterError(
-                "Не удалось выполнить развёртывание пакета."
-            ) from exc
+
         finally:
             if staging_path.exists():
-                shutil.rmtree(staging_path, ignore_errors=True)
+                shutil.rmtree(
+                    staging_path,
+                    ignore_errors=True,
+                )
 
         return DeploymentActionResult(
             target_id=str(self.target.pk),
             version=preflight.version,
             release_id=release_id,
-            message="Новая версия успешно развёрнута в локальной песочнице.",
+            message="овая версия успешно развёрнута в локальной песочнице.",
         )
-    
+
     def initialize_from_package(
         self,
         package_path: str | Path,
@@ -1226,17 +1406,164 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
     # Контракт BaseDeploymentAdapter: health_check
     # ==========================================================
 
+    def _run_application_health_check(
+        self,
+        release_path: Path,
+        installed_version: str,
+    ) -> HealthCheckResult:
+        """апускает приложение и проверяет его JSON-ответ."""
+
+        def failed(message):
+            return HealthCheckResult(
+                ok=False,
+                version=installed_version,
+                message=message,
+            )
+
+        try:
+            manifest = self._read_json_file(
+                release_path / self.MANIFEST_NAME
+            )
+        except DeploymentAdapterError as exc:
+            return failed(
+                f"е удалось прочитать манифест приложения: {exc}"
+            )
+
+        entrypoint = manifest.get("entrypoint")
+
+        if not isinstance(entrypoint, str) or not entrypoint.strip():
+            return failed(
+                " manifest.json не указана Python-точка входа приложения."
+            )
+
+        try:
+            relative_entrypoint = self._validate_relative_path(entrypoint)
+            candidate = release_path
+
+            for part in relative_entrypoint.split("/"):
+                candidate = candidate / part
+
+                if candidate.is_symlink():
+                    return failed(
+                        "Точка входа приложения содержит символическую ссылку."
+                    )
+
+            release_root = release_path.resolve(strict=True)
+            entrypoint_path = candidate.resolve(strict=True)
+
+        except (ValueError, OSError, RuntimeError):
+            return failed(
+                "Точка входа приложения отсутствует "
+                "или содержит небезопасный путь."
+            )
+
+        if (
+            not entrypoint_path.is_relative_to(release_root)
+            or not entrypoint_path.is_file()
+            or entrypoint_path.suffix.lower() != ".py"
+        ):
+            return failed(
+                "Точка входа должна быть существующим Python-файлом "
+                "внутри активного релиза."
+            )
+
+        child_environment = {
+            name: os.environ[name]
+            for name in (
+                "PATH",
+                "SYSTEMROOT",
+                "WINDIR",
+                "TEMP",
+                "TMP",
+            )
+            if os.environ.get(name)
+        }
+
+        child_environment["PYTHONIOENCODING"] = "utf-8"
+        child_environment["PYTHONUTF8"] = "1"
+
+        try:
+            process = subprocess.run(
+                [sys.executable, str(entrypoint_path)],
+                cwd=str(release_root),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.healthcheck_timeout_seconds,
+                check=False,
+                shell=False,
+                env=child_environment,
+            )
+
+        except subprocess.TimeoutExpired:
+            return failed(
+                "риложение не завершило проверочный запуск "
+                f"за {self.healthcheck_timeout_seconds:g} секунд."
+            )
+
+        except (OSError, subprocess.SubprocessError):
+            return failed(
+                "е удалось запустить проверочный процесс приложения."
+            )
+
+        if process.returncode != 0:
+            return failed(
+                "роверочный процесс приложения завершился "
+                f"с кодом {process.returncode}."
+            )
+
+        output = process.stdout or ""
+
+        if len(output.encode("utf-8")) > 256 * 1024:
+            return failed(
+                "ывод приложения превышает допустимый размер 256 ."
+            )
+
+        try:
+            payload = json.loads(output)
+        except (json.JSONDecodeError, TypeError):
+            return failed(
+                "риложение завершилось успешно, "
+                "но вернуло некорректный JSON."
+            )
+
+        if not isinstance(payload, dict):
+            return failed(
+                "твет приложения должен быть JSON-объектом."
+            )
+
+        if payload.get("status") != "ok":
+            return failed(
+                "риложение запустилось, но не подтвердило "
+                "успешное состояние status=ok."
+            )
+
+        reported_version = payload.get("version")
+
+        if reported_version != installed_version:
+            return failed(
+                "ерсия в ответе приложения не совпадает "
+                "с установленной версией. "
+                f"жидается: {installed_version}; "
+                f"получена: {reported_version}."
+            )
+
+        return HealthCheckResult(
+            ok=True,
+            version=installed_version,
+            message=(
+                "роверочный запуск приложения успешен. "
+                "JSON, статус и версия подтверждены."
+            ),
+        )
+
     def health_check(
         self,
         expected_version: str | None = None,
     ) -> HealthCheckResult:
-        """
-        Выполняет файловую проверку установленной версии.
-
-        Это пока не проверка работающего процесса приложения.
-        Для неё позднее понадобится отдельный механизм проверки
-        конкретного музейного ПО.
-        """
+        """роверяет активный релиз и запускает приложение."""
 
         try:
             inspection = self.inspect()
@@ -1244,14 +1571,14 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
             return HealthCheckResult(
                 ok=False,
                 version=None,
-                message=f"Ошибка проверки окружения: {exc}",
+                message=f"шибка проверки окружения: {exc}",
             )
 
         if not inspection.installed:
             return HealthCheckResult(
                 ok=False,
                 version=None,
-                message="В целевом окружении нет установленной версии.",
+                message=" целевом окружении нет установленной версии.",
             )
 
         if (
@@ -1261,19 +1588,23 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
             return HealthCheckResult(
                 ok=False,
                 version=inspection.current_version,
-                message="Установленная версия не совпадает с ожидаемой.",
+                message=(
+                    "становленная версия не совпадает с ожидаемой."
+                ),
             )
 
-        if self.healthcheck_file:
-            release_path = Path(inspection.release_path)
+        release_path = Path(inspection.release_path)
 
+        if self.healthcheck_file:
             check_path = (
                 release_path
                 / PurePosixPath(self.healthcheck_file)
             )
 
             if (
-                not check_path.resolve().is_relative_to(release_path.resolve())
+                not check_path.resolve().is_relative_to(
+                    release_path.resolve()
+                )
                 or check_path.is_symlink()
                 or not check_path.is_file()
             ):
@@ -1281,31 +1612,15 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                     ok=False,
                     version=inspection.current_version,
                     message=(
-                        "Файл, указанный в healthcheck_file, "
+                        "айл, указанный в healthcheck_file, "
                         "не найден или недоступен."
                     ),
                 )
 
-            return HealthCheckResult(
-                ok=True,
-                version=inspection.current_version,
-                message="Файловая проверка healthcheck_file пройдена.",
-            )
-
-        return HealthCheckResult(
-            ok=True,
-            version=inspection.current_version,
-            message=(
-                "Файловая проверка пройдена: указатель и метаданные "
-                "активной версии корректны. Проверка работающего "
-                "процесса приложения пока не настроена."
-            ),
+        return self._run_application_health_check(
+            release_path=release_path,
+            installed_version=inspection.current_version,
         )
-
-    # ==========================================================
-    # Создание архива текущей версии
-    # ==========================================================
-
     def _get_backup_temp_root(self) -> Path:
         configured = getattr(
             settings,
@@ -1506,10 +1821,12 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
         actor,
     ) -> DeploymentActionResult:
         """
-        Проверяет резервную копию, распаковывает её
-        в новый каталог releases и переключает current.json.
+        Восстанавливает версию из резервной копии.
 
-        Исходная резервная копия не изменяется.
+        При ошибке после публикации нового релиза:
+        - восстанавливает предыдущий current.json;
+        - удаляет неиспользуемый новый релиз;
+        - сохраняет исходную резервную копию.
         """
 
         try:
@@ -1527,8 +1844,6 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                 "Резервная копия не прошла проверку целостности."
             )
 
-        # Резервная копия должна принадлежать операции
-        # именно этого целевого окружения.
         backup_target_id = (
             backup.operation.change_ticket.deployment_target_id
         )
@@ -1537,6 +1852,30 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
             raise DeploymentAdapterError(
                 "Резервная копия относится к другому целевому окружению."
             )
+
+        # Сохраняем предыдущий указатель.
+        if self.current_pointer.is_symlink():
+            raise DeploymentAdapterError(
+                "current.json не должен быть символической ссылкой."
+            )
+
+        previous_pointer = None
+
+        if self.current_pointer.exists():
+            if not self.current_pointer.is_file():
+                raise DeploymentAdapterError(
+                    "current.json не является обычным файлом."
+                )
+
+            try:
+                previous_pointer = self.current_pointer.read_bytes()
+                self._read_json_file(self.current_pointer)
+            except DeploymentAdapterError:
+                raise
+            except OSError as exc:
+                raise DeploymentAdapterError(
+                    "Не удалось сохранить предыдущий current.json."
+                ) from exc
 
         release_id = f"{self.RELEASE_ID_PREFIX}{uuid.uuid4().hex}"
 
@@ -1564,12 +1903,18 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                             "Отсутствует метадата резервной копии."
                         )
 
-                    if backup_metadata.get("schema_version") != self.BACKUP_SCHEMA_VERSION:
+                    if (
+                        backup_metadata.get("schema_version")
+                        != self.BACKUP_SCHEMA_VERSION
+                    ):
                         raise DeploymentAdapterError(
                             "Неподдерживаемая версия формата резервной копии."
                         )
 
-                    if backup_metadata.get("target_id") != str(self.target.pk):
+                    if (
+                        backup_metadata.get("target_id")
+                        != str(self.target.pk)
+                    ):
                         raise DeploymentAdapterError(
                             "Резервная копия создана для другого окружения."
                         )
@@ -1614,17 +1959,48 @@ class LocalFilesystemAdapter(BaseDeploymentAdapter):
                     "После восстановления проверка активной версии не пройдена."
                 )
 
-        except DeploymentAdapterError:
+        except Exception as exc:
+            # Сначала восстанавливаем старый указатель.
+            try:
+                self._restore_pointer_after_failed_deploy(
+                    failed_release_id=release_id,
+                    previous_pointer=previous_pointer,
+                )
+            except Exception as rollback_error:
+                raise DeploymentAdapterError(
+                    "Восстановление завершилось ошибкой. "
+                    "Не удалось безопасно вернуть предыдущий current.json. "
+                    "Новый каталог сохранён для защиты целостности установки."
+                ) from rollback_error
+
+            # Только после обработки указателя удаляем новый релиз.
+            if final_release_path.exists():
+                try:
+                    shutil.rmtree(final_release_path)
+                except OSError as cleanup_error:
+                    raise DeploymentAdapterError(
+                        "Предыдущая версия восстановлена, но не удалось "
+                        "удалить неиспользуемый каталог нового релиза."
+                    ) from cleanup_error
+
+            if isinstance(exc, DeploymentAdapterError):
+                raise
+
+            if isinstance(
+                exc,
+                (
+                    OSError,
+                    zipfile.BadZipFile,
+                    RuntimeError,
+                    ValueError,
+                ),
+            ):
+                raise DeploymentAdapterError(
+                    "Не удалось восстановить версию из резервной копии."
+                ) from exc
+
             raise
-        except (
-            OSError,
-            zipfile.BadZipFile,
-            RuntimeError,
-            ValueError,
-        ) as exc:
-            raise DeploymentAdapterError(
-                "Не удалось восстановить версию из резервной копии."
-            ) from exc
+
         finally:
             if staging_path.exists():
                 shutil.rmtree(staging_path, ignore_errors=True)

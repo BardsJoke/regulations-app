@@ -8,3 +8,8 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "wagtail>=7.4,<7.5",
 ]
+
+[dependency-groups]
+dev = [
+    "tailwindcss-bin==4.3.5",
+]

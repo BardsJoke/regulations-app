@@ -542,6 +542,11 @@ dependencies = [
     { name = "wagtail" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "tailwindcss-bin" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "django", specifier = ">=6.0,<6.1" },
@@ -549,6 +554,9 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "wagtail", specifier = ">=7.4,<7.5" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "tailwindcss-bin", specifier = "==4.3.5" }]
 
 [[package]]
 name = "requests"
@@ -581,6 +589,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5f/d3/3f06a1006f2261d1342aefb3c71eed02f5d4ca5bdbecd86ebc12ad38306e/sqlparse-0.6.0.tar.gz", hash = "sha256:113c35c75365ab9cc9c7231d68c6428fb11c085fc8e9eb1ad659b7ddbf6cd2b9", size = 178477, upload-time = "2026-08-13T19:16:06.396Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/50/f00935da0ec7cbf325f8dc4f772ae46fbc7b672dd62876e73f0a94adda57/sqlparse-0.6.0-py3-none-any.whl", hash = "sha256:b861c0288ce2fa56209a9a6412d2e066ac664b3873b89c26c9d8415e8e32996f", size = 50070, upload-time = "2026-08-13T19:16:04.062Z" },
+]
+
+[[package]]
+name = "tailwindcss-bin"
+version = "4.3.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/71/d8/973dc6d78b0ca8cad1c9d9c33c7ee76727171ecd60df0d10cb8c351b6fb4/tailwindcss_bin-4.3.5.tar.gz", hash = "sha256:7d15ab4b3642a4ac40886bde8fabf7ed654c16a9faca8d12632bada04fc4a2d2", size = 12919, upload-time = "2026-11-15T10:12:28.549Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8a/d1/7d6d9a4fc1e66acc03d164ceca2bf3abb096879a4e90c4f41ca9f6ec507e/tailwindcss_bin-4.3.5-py3-none-macosx_13_0_arm64.whl", hash = "sha256:847de593aa182ec487b302933f891a2f7901a37e9766fff32a038e9f92f26fe1", size = 36012933, upload-time = "2026-11-15T10:12:00.313Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/9b/21e93bdf7bd334836efc1dcc06f4eecf8f2afc4c502757202a47cc634c83/tailwindcss_bin-4.3.5-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:3662bae3e2812e67cf35457e84a7a53919b2a624be01cc9e26bdb66483dcbdd4", size = 38670688, upload-time = "2026-11-15T10:12:03.852Z" },
+    { url = "https://files.pythonhosted.org/packages/09/aa/c12e80062033754575d1891bca01e122928640519316dee68cdf9ed74bce/tailwindcss_bin-4.3.5-py3-none-manylinux_2_24_aarch64.whl", hash = "sha256:5b448fff042147c2d531de19bc9f54e08a1e02afd2806e8bb675c2cfc8b77eeb", size = 48049450, upload-time = "2026-11-15T10:12:08.549Z" },
+    { url = "https://files.pythonhosted.org/packages/78/7c/c411ca767d363b90d6bfd393308621a6628fbedfa71da11dcad08f80ce41/tailwindcss_bin-4.3.5-py3-none-manylinux_2_24_x86_64.whl", hash = "sha256:5af5e67230bebc5784da13131917825b1c25fa95bd41a2060bb0b96a9b6a8fc6", size = 48757903, upload-time = "2026-11-15T10:12:12.841Z" },
+    { url = "https://files.pythonhosted.org/packages/29/e1/576888302871643efd878648f8411e557ceb9fa321977adfafe3de3fbccb/tailwindcss_bin-4.3.5-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:9d209c6e06df49abbd23331487e632954dd5d1e797bc116cd6e4e70ffec07958", size = 44455716, upload-time = "2026-11-15T10:12:16.885Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/c2/f1e165364b137fd7f22ffded712fa9c27ad46ecf7824e7d44b7dcfc6dcf6/tailwindcss_bin-4.3.5-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:57a31d0c27c020a5f819f3bb452f925d48e86a02ae1fd7e1bfecc2d850c9fc17", size = 45326757, upload-time = "2026-11-15T10:12:21.208Z" },
+    { url = "https://files.pythonhosted.org/packages/84/df/d7b0f238fbdf2a61a053989bd2f8ff404af966888ebf3ce6af5fa4676658/tailwindcss_bin-4.3.5-py3-none-win_amd64.whl", hash = "sha256:0be0f955868c2b3fd508c3d4cbbb946599c45098b0f5aec9461795f63a7774d6", size = 51279208, upload-time = "2026-11-15T10:12:25.597Z" },
 ]
 
 [[package]]

@@ -1,0 +1,485 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block content %}
+
+<link rel="stylesheet" href="{% static 'home/css/planning_calendar.css' %}">
+
+<div
+    id="planning-calendar"
+    class="planning-calendar mx-auto max-w-[1600px] space-y-6 p-4 lg:p-6"
+    data-events-url="{{ events_url }}"
+    data-today="{{ today|date:'Y-m-d' }}"
+    x-data="planningCalendar()"
+    x-init="loadMonth()"
+>
+    <div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+        <div>
+            <div class="mb-2 flex items-center gap-2">
+                <span class="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-blue-700">
+                    Планирование
+                </span>
+                <span class="text-sm text-slate-400">
+                    Система управления обновлениями
+                </span>
+            </div>
+
+            <h1 class="text-3xl font-semibold tracking-tight text-slate-900">
+                Календарь плановых окон
+            </h1>
+
+            <p class="mt-2 text-sm text-slate-500">
+                Расписание запланированных и выполняемых изменений программного обеспечения.
+            </p>
+        </div>
+
+        <button
+            type="button"
+            x-on:click="goToday()"
+            class="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
+        >
+            Сегодня
+        </button>
+    </div>
+
+    <div class="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.9fr)]">
+
+        <!-- Календарь -->
+        <section class="min-w-0 rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5">
+                <div>
+                    <h2
+                        class="text-xl font-semibold capitalize text-slate-900"
+                        x-text="monthLabel()"
+                    ></h2>
+                    <p class="mt-1 text-sm text-slate-500">
+                        Плановые окна из карточек изменений
+                    </p>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        x-on:click="previousMonth()"
+                        aria-label="Предыдущий месяц"
+                        class="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50"
+                    >
+                        &larr;
+                    </button>
+
+                    <button
+                        type="button"
+                        x-on:click="nextMonth()"
+                        aria-label="Следующий месяц"
+                        class="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50"
+                    >
+                        &rarr;
+                    </button>
+                </div>
+            </div>
+
+            <div class="calendar-scroll p-4 md:p-5">
+                <div class="grid min-w-[700px] grid-cols-7 gap-1">
+                    <template x-for="weekday in weekdays" :key="weekday">
+                        <div
+                            class="pb-3 text-center text-xs font-semibold uppercase tracking-wide text-slate-400"
+                            x-text="weekday"
+                        ></div>
+                    </template>
+
+                    <template x-for="day in calendarDays()" :key="day.iso">
+                        <button
+                            type="button"
+                            x-on:click="selectDay(day)"
+                            class="calendar-day min-w-0 rounded-xl border border-slate-100 p-2 text-left transition hover:border-blue-200 hover:bg-blue-50/40"
+                            x-bind:class="{
+                                'border-blue-300 bg-blue-50/60': selectedDate === day.iso,
+                                'bg-slate-50/50': !day.inMonth,
+                                'ring-1 ring-blue-400': today === day.iso
+                            }"
+                        >
+                            <div class="mb-2 flex items-center justify-between gap-1">
+                                <span
+                                    class="flex h-7 w-7 items-center justify-center rounded-lg text-sm font-semibold"
+                                    x-bind:class="{
+                                        'bg-blue-600 text-white': today === day.iso,
+                                        'text-slate-800': today !== day.iso && day.inMonth,
+                                        'text-slate-300': !day.inMonth
+                                    }"
+                                    x-text="day.number"
+                                ></span>
+
+                                <span
+                                    class="text-[10px] font-medium text-blue-600"
+                                    x-show="dayEvents(day.iso).length > 0"
+                                    x-text="dayEvents(day.iso).length"
+                                ></span>
+                            </div>
+
+                            <div class="space-y-1">
+                                <template
+                                    x-for="event in dayEvents(day.iso).slice(0, 2)"
+                                    :key="event.id"
+                                >
+                                    <div
+                                        class="overflow-hidden rounded-md border px-1.5 py-1 text-[10px] leading-tight"
+                                        x-bind:class="statusTone(event.status_code)"
+                                    >
+                                        <div
+                                            class="truncate font-semibold"
+                                            x-text="event.start_date === day.iso ? event.start_time : 'Продолжается'"
+                                        ></div>
+                                        <div class="truncate" x-text="event.title"></div>
+                                    </div>
+                                </template>
+
+                                <div
+                                    x-show="dayEvents(day.iso).length > 2"
+                                    class="px-1 text-[10px] font-medium text-slate-500"
+                                >
+                                    Ещё <span x-text="dayEvents(day.iso).length - 2"></span>
+                                </div>
+                            </div>
+                        </button>
+                    </template>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap gap-x-4 gap-y-2 border-t border-slate-100 px-5 py-4">
+                <template x-for="item in legend" :key="item.code">
+                    <div class="flex items-center gap-2 text-xs text-slate-500">
+                        <span class="h-2.5 w-2.5 rounded-full" x-bind:class="item.dot"></span>
+                        <span x-text="item.label"></span>
+                    </div>
+                </template>
+            </div>
+        </section>
+
+        <!-- Расписание выбранного дня -->
+        <section class="min-w-0 rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 p-5">
+                <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Расписание дня
+                </div>
+
+                <h2
+                    class="mt-2 text-xl font-semibold capitalize text-slate-900"
+                    x-text="selectedDayLabel()"
+                ></h2>
+
+                <p class="mt-1 text-sm text-slate-500">
+                    Окна обслуживания и обновления
+                </p>
+            </div>
+
+            <div class="p-5">
+                <div
+                    x-show="loading"
+                    class="py-12 text-center text-sm text-slate-400"
+                >
+                    Загрузка расписания…
+                </div>
+
+                <div
+                    x-show="error"
+                    x-cloak
+                    class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+                >
+                    <p x-text="error"></p>
+                    <button
+                        type="button"
+                        x-on:click="loadMonth()"
+                        class="mt-3 font-semibold underline"
+                    >
+                        Повторить
+                    </button>
+                </div>
+
+                <div
+                    x-show="!loading && !error && selectedEvents().length === 0"
+                    x-cloak
+                    class="py-12 text-center"
+                >
+                    <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-50 text-2xl text-slate-400">
+                        —
+                    </div>
+                    <p class="font-medium text-slate-700">
+                        На этот день окон нет
+                    </p>
+                    <p class="mt-1 text-sm text-slate-400">
+                        Выберите другую дату в календаре.
+                    </p>
+                </div>
+
+                <div
+                    x-show="!loading && !error && selectedEvents().length > 0"
+                    x-cloak
+                    class="space-y-4"
+                >
+                    <div class="text-sm text-slate-500">
+                        Всего событий:
+                        <strong
+                            class="font-semibold text-slate-800"
+                            x-text="selectedEvents().length"
+                        ></strong>
+                    </div>
+
+                    <template x-for="event in selectedEvents()" :key="event.id">
+                        <article class="relative border-l-2 border-blue-200 pb-2 pl-5">
+                            <span
+                                class="absolute -left-[5px] top-1 h-2 w-2 rounded-full ring-4 ring-white"
+                                x-bind:class="statusDot(event.status_code)"
+                            ></span>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span
+                                    class="rounded-full px-2.5 py-1 text-xs font-semibold"
+                                    x-bind:class="statusTone(event.status_code)"
+                                    x-text="event.status_label"
+                                ></span>
+
+                                <span
+                                    class="text-xs font-medium text-slate-500"
+                                    x-text="eventTimeRange(event)"
+                                ></span>
+                            </div>
+
+                            <h3
+                                class="mt-2 font-semibold text-slate-900"
+                                x-text="event.title"
+                            ></h3>
+
+                            <p
+                                class="mt-1 text-sm text-slate-500"
+                                x-text="event.version_label"
+                            ></p>
+                        </article>
+                    </template>
+                </div>
+            </div>
+
+            <div class="border-t border-slate-100 bg-slate-50/70 px-5 py-4">
+                <p class="text-xs leading-relaxed text-slate-500">
+                    Данные формируются автоматически на основании карточек изменений.
+                    Календарь доступен для просмотра всем трём ролям.
+                </p>
+            </div>
+        </section>
+    </div>
+
+    <div
+        x-show="!loading && !error"
+        class="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400"
+    >
+        <span>
+            Плановых окон за месяц:
+            <strong class="text-slate-700" x-text="events.length"></strong>
+        </span>
+        <span>Источник: карточки изменений</span>
+    </div>
+</div>
+
+<script>
+function planningCalendar() {
+    const root = document.getElementById("planning-calendar");
+
+    return {
+        eventsUrl: root.dataset.eventsUrl,
+        today: root.dataset.today,
+        selectedDate: root.dataset.today,
+        year: Number(root.dataset.today.slice(0, 4)),
+        month: Number(root.dataset.today.slice(5, 7)) - 1,
+
+        events: [],
+        loading: false,
+        error: "",
+
+        weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
+
+        legend: [
+            {code: "pending", label: "На согласовании", dot: "bg-amber-500"},
+            {code: "approved", label: "Согласовано", dot: "bg-sky-500"},
+            {code: "in_progress", label: "В работе", dot: "bg-violet-500"},
+            {code: "completed", label: "Завершено", dot: "bg-emerald-500"},
+            {code: "rolled_back", label: "Откат", dot: "bg-orange-500"}
+        ],
+
+        async loadMonth() {
+            this.loading = true;
+            this.error = "";
+
+            try {
+                const params = new URLSearchParams({
+                    year: String(this.year),
+                    month: String(this.month + 1)
+                });
+
+                const response = await fetch(
+                    this.eventsUrl + "?" + params.toString(),
+                    {
+                        headers: {
+                            "X-Requested-With": "XMLHttpRequest"
+                        }
+                    }
+                );
+
+                if (!response.ok) {
+                    throw new Error("HTTP " + response.status);
+                }
+
+                const payload = await response.json();
+                this.events = Array.isArray(payload.events)
+                    ? payload.events
+                    : [];
+
+            } catch (error) {
+                this.events = [];
+                this.error = "Не удалось загрузить календарь. Проверьте соединение и повторите попытку.";
+            } finally {
+                this.loading = false;
+            }
+        },
+
+        monthLabel() {
+            return new Intl.DateTimeFormat("ru-RU", {
+                month: "long",
+                year: "numeric"
+            }).format(new Date(this.year, this.month, 1));
+        },
+
+        selectedDayLabel() {
+            const parts = this.selectedDate.split("-").map(Number);
+            const selected = new Date(parts[0], parts[1] - 1, parts[2]);
+
+            return new Intl.DateTimeFormat("ru-RU", {
+                weekday: "long",
+                day: "numeric",
+                month: "long",
+                year: "numeric"
+            }).format(selected);
+        },
+
+        toISO(date) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, "0");
+            const day = String(date.getDate()).padStart(2, "0");
+
+            return year + "-" + month + "-" + day;
+        },
+
+        calendarDays() {
+            const firstDay = new Date(this.year, this.month, 1);
+            const offset = (firstDay.getDay() + 6) % 7;
+
+            return Array.from({length: 42}, (_, index) => {
+                const current = new Date(
+                    this.year,
+                    this.month,
+                    1 - offset + index
+                );
+
+                return {
+                    iso: this.toISO(current),
+                    number: current.getDate(),
+                    inMonth: current.getMonth() === this.month
+                };
+            });
+        },
+
+        dayEvents(isoDate) {
+            return this.events
+                .filter(event =>
+                    event.start_date <= isoDate &&
+                    event.end_date >= isoDate
+                )
+                .sort((a, b) => a.start_at.localeCompare(b.start_at));
+        },
+
+        selectedEvents() {
+            return this.dayEvents(this.selectedDate);
+        },
+
+        selectDay(day) {
+            this.selectedDate = day.iso;
+
+            if (!day.inMonth) {
+                const selected = new Date(
+                    Number(day.iso.slice(0, 4)),
+                    Number(day.iso.slice(5, 7)) - 1,
+                    1
+                );
+
+                this.year = selected.getFullYear();
+                this.month = selected.getMonth();
+                this.loadMonth();
+            }
+        },
+
+        previousMonth() {
+            const previous = new Date(this.year, this.month - 1, 1);
+
+            this.year = previous.getFullYear();
+            this.month = previous.getMonth();
+
+            this.loadMonth();
+        },
+
+        nextMonth() {
+            const next = new Date(this.year, this.month + 1, 1);
+
+            this.year = next.getFullYear();
+            this.month = next.getMonth();
+
+            this.loadMonth();
+        },
+
+        goToday() {
+            this.year = Number(this.today.slice(0, 4));
+            this.month = Number(this.today.slice(5, 7)) - 1;
+            this.selectedDate = this.today;
+
+            this.loadMonth();
+        },
+
+        eventTimeRange(event) {
+            const start = event.start_date === this.selectedDate
+                ? event.start_time
+                : "00:00";
+
+            const end = event.end_date === this.selectedDate
+                ? event.end_time
+                : "24:00";
+
+            return start + " — " + end;
+        },
+
+        statusTone(code) {
+            const tones = {
+                pending: "border-amber-200 bg-amber-50 text-amber-800",
+                approved: "border-sky-200 bg-sky-50 text-sky-800",
+                in_progress: "border-violet-200 bg-violet-50 text-violet-800",
+                completed: "border-emerald-200 bg-emerald-50 text-emerald-800",
+                rolled_back: "border-orange-200 bg-orange-50 text-orange-800"
+            };
+
+            return tones[code] || "border-slate-200 bg-slate-50 text-slate-600";
+        },
+
+        statusDot(code) {
+            const dots = {
+                pending: "bg-amber-500",
+                approved: "bg-sky-500",
+                in_progress: "bg-violet-500",
+                completed: "bg-emerald-500",
+                rolled_back: "bg-orange-500"
+            };
+
+            return dots[code] || "bg-slate-400";
+        }
+    };
+}
+</script>
+
+<script defer src="{% static 'home/js/alpine.min.js' %}"></script>
+
+{% endblock content %}

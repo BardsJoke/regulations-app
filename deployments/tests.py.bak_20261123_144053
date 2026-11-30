@@ -1,0 +1,224 @@
+import json
+import tempfile
+import uuid
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from django.test import SimpleTestCase
+
+from deployments.adapters.base import DeploymentConfigurationError
+from deployments.adapters.local_filesystem import LocalFilesystemAdapter
+
+
+class LocalFilesystemHealthCheckTests(SimpleTestCase):
+    """роверка реального запуска приложения в активном релизе."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory(
+            prefix="deployment-healthcheck-"
+        )
+        self.addCleanup(self.temp_dir.cleanup)
+
+        self.root = Path(self.temp_dir.name)
+        self.releases_root = self.root / "releases"
+        self.releases_root.mkdir()
+
+        self.target_id = uuid.uuid4()
+
+    def write_json(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(data, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def build_adapter(
+        self,
+        *,
+        version="1.0.0",
+        entrypoint="application/main.py",
+        script=None,
+        timeout=10,
+    ):
+        release_id = "rel-" + uuid.uuid4().hex
+        release_path = self.releases_root / release_id
+        application_dir = release_path / "application"
+        application_dir.mkdir(parents=True)
+
+        self.write_json(
+            self.root / "current.json",
+            {
+                "schema_version": 1,
+                "release_id": release_id,
+                "version": version,
+            },
+        )
+
+        self.write_json(
+            release_path / ".deployment-release.json",
+            {
+                "target_id": str(self.target_id),
+                "release_id": release_id,
+                "version": version,
+            },
+        )
+
+        self.write_json(
+            release_path / "manifest.json",
+            {
+                "name": "Health Check Test Application",
+                "version": version,
+                "entrypoint": entrypoint,
+            },
+        )
+
+        # Создаём обычную точку входа.
+        main_file = application_dir / "main.py"
+
+        if script is None:
+            payload = repr({
+                "status": "ok",
+                "version": version,
+            })
+            script = (
+                "import json\n"
+                f"print(json.dumps({payload}))\n"
+            )
+
+        main_file.write_text(script, encoding="utf-8")
+
+        adapter = object.__new__(LocalFilesystemAdapter)
+        adapter.target = SimpleNamespace(pk=self.target_id)
+        adapter.root = self.root
+        adapter.releases_root = self.releases_root
+        adapter.current_pointer = self.root / "current.json"
+        adapter.healthcheck_file = None
+        adapter.healthcheck_timeout_seconds = timeout
+
+        return adapter
+
+    def test_application_starts_successfully(self):
+        adapter = self.build_adapter()
+
+        result = adapter.health_check(
+            expected_version="1.0.0",
+        )
+
+        self.assertTrue(result.ok)
+        self.assertEqual(result.version, "1.0.0")
+        self.assertIn("запуск приложения успешен", result.message)
+
+    def test_application_wrong_version_is_rejected(self):
+        adapter = self.build_adapter(
+            script=(
+                "import json\n"
+                "print(json.dumps({"
+                "'status': 'ok', "
+                "'version': '9.9.9'"
+                "}))\n"
+            ),
+        )
+
+        result = adapter.health_check(
+            expected_version="1.0.0",
+        )
+
+        self.assertFalse(result.ok)
+        self.assertIn("не совпадает", result.message)
+
+    def test_invalid_json_is_rejected(self):
+        adapter = self.build_adapter(
+            script="print('this is not JSON')\n",
+        )
+
+        result = adapter.health_check()
+
+        self.assertFalse(result.ok)
+        self.assertIn("некорректный JSON", result.message)
+
+    def test_application_status_not_ok_is_rejected(self):
+        adapter = self.build_adapter(
+            script=(
+                "import json\n"
+                "print(json.dumps({"
+                "'status': 'error', "
+                "'version': '1.0.0'"
+                "}))\n"
+            ),
+        )
+
+        result = adapter.health_check()
+
+        self.assertFalse(result.ok)
+        self.assertIn("status=ok", result.message)
+
+    def test_nonzero_exit_code_is_rejected(self):
+        adapter = self.build_adapter(
+            script=(
+                "import sys\n"
+                "print('Application failed')\n"
+                "sys.exit(7)\n"
+            ),
+        )
+
+        result = adapter.health_check()
+
+        self.assertFalse(result.ok)
+        self.assertIn("кодом 7", result.message)
+
+    def test_application_timeout_is_handled(self):
+        adapter = self.build_adapter(
+            script=(
+                "import time\n"
+                "time.sleep(2)\n"
+                "print('{}')\n"
+            ),
+            timeout=0.2,
+        )
+
+        result = adapter.health_check()
+
+        self.assertFalse(result.ok)
+        self.assertIn("не завершило", result.message)
+
+    def test_unsafe_entrypoint_is_rejected(self):
+        adapter = self.build_adapter(
+            entrypoint="../outside.py",
+        )
+
+        result = adapter.health_check()
+
+        self.assertFalse(result.ok)
+        self.assertIn("небезопасный путь", result.message)
+
+    def test_default_timeout_is_ten_seconds(self):
+        adapter = object.__new__(LocalFilesystemAdapter)
+        adapter.config = {}
+
+        self.assertEqual(
+            adapter._load_healthcheck_timeout(),
+            10.0,
+        )
+
+    def test_invalid_timeout_configuration_is_rejected(self):
+        adapter = object.__new__(LocalFilesystemAdapter)
+
+        invalid_values = [
+            0,
+            -1,
+            61,
+            True,
+            "10",
+        ]
+
+        for value in invalid_values:
+            with self.subTest(value=value):
+                adapter.config = {
+                    "healthcheck_timeout_seconds": value,
+                }
+
+                with self.assertRaises(
+                    DeploymentConfigurationError
+                ):
+                    adapter._load_healthcheck_timeout()

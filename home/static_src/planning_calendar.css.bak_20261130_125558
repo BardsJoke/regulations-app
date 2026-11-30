@@ -1,0 +1,44 @@
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "../templates/home/planning_calendar.html";
+
+@theme {
+    --color-calendar-ink: #172033;
+    --color-calendar-accent: #4567d9;
+    --color-calendar-surface: #ffffff;
+    --color-calendar-muted: #64748b;
+    --font-calendar: "Segoe UI", Arial, sans-serif;
+}
+
+@layer components {
+    .planning-calendar {
+        font-family: var(--font-calendar);
+        color: var(--color-calendar-ink);
+    }
+
+    .planning-calendar [x-cloak] {
+        display: none !important;
+    }
+
+    .planning-calendar .calendar-day {
+        min-height: 116px;
+    }
+
+    .planning-calendar .calendar-day:focus-visible {
+        outline: 2px solid #4567d9;
+        outline-offset: -2px;
+    }
+
+    .planning-calendar .calendar-scroll {
+        overflow-x: auto;
+    }
+}
+
+@layer utilities {
+    .planning-calendar .text-calendar-accent {
+        color: var(--color-calendar-accent);
+    }
+}
