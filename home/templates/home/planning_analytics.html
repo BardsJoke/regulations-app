@@ -1,0 +1,603 @@
+
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block content %}
+
+<link rel="stylesheet" href="{% static 'home/css/planning_calendar.css' %}">
+
+<div
+    id="planning-analytics"
+    class="planning-calendar planning-analytics pa-page"
+    data-analytics-url="{{ analytics_url }}"
+    x-data="planningAnalytics()"
+    x-init="loadAnalytics()"
+>
+    <!-- Заголовок страницы -->
+    <section class="pa-hero">
+        <div class="pa-eyebrow">ПЛАНИРОВАНИЕ</div>
+
+        <h1>Аналитика плановых окон</h1>
+
+        <p>
+            Динамика и распределение плановых работ по месяцам.
+        </p>
+    </section>
+
+    <!-- Метаданные и выбор периода -->
+    <section class="pa-meta-row">
+
+        <div class="pa-meta pa-period-meta">
+            <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <rect x="3" y="5" width="18" height="16" rx="3"/>
+                <path d="M8 3v4M16 3v4M3 10h18"/>
+            </svg>
+
+            <span>Анализируемый период:</span>
+
+            <strong x-text="periodLabel()"></strong>
+
+            <div class="pa-period-nav">
+                <button
+                    type="button"
+                    x-on:click="changeYear(-1)"
+                    x-bind:disabled="loading || yearOffset <= -100"
+                    aria-label="Предыдущий год"
+                    title="Предыдущий год"
+                >
+                    ‹
+                </button>
+
+                <button
+                    type="button"
+                    x-on:click="changeYear(1)"
+                    x-bind:disabled="loading || yearOffset >= 100"
+                    aria-label="Следующий год"
+                    title="Следующий год"
+                >
+                    ›
+                </button>
+            </div>
+        </div>
+
+        <div class="pa-meta">
+            <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <ellipse cx="12" cy="5" rx="8" ry="3"/>
+                <path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/>
+                <path d="M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>
+            </svg>
+
+            <span>Источник:</span>
+            <strong>Карточки изменений</strong>
+        </div>
+
+    </section>
+
+    <!-- Сообщение об ошибке -->
+    <div
+        x-show="error"
+        x-cloak
+        class="pa-error"
+        role="alert"
+    >
+        <span x-text="error"></span>
+
+        <button
+            type="button"
+            x-on:click="loadAnalytics()"
+        >
+            Повторить
+        </button>
+    </div>
+
+    <!-- Состояние загрузки -->
+    <div
+        x-show="loading && !loaded"
+        class="pa-loading"
+    >
+        Загрузка аналитики…
+    </div>
+
+    <!-- Основная аналитика -->
+    <div x-show="loaded && !error" x-cloak>
+
+        <!-- Карточки показателей -->
+        <section class="pa-kpis">
+
+            <!-- Всего плановых окон -->
+            <article class="pa-kpi">
+                <div class="pa-kpi-head">
+                    <div class="pa-kpi-label">
+                        Всего плановых окон
+                    </div>
+
+                    <div class="pa-kpi-icon pa-icon-blue">
+                        <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <rect x="3" y="4" width="18" height="17" rx="3"/>
+                            <path d="M16 2v4M8 2v4M3 10h18"/>
+                        </svg>
+                    </div>
+                </div>
+
+                <div
+                    class="pa-kpi-value"
+                    x-text="analytics.total_windows"
+                ></div>
+
+                <div class="pa-kpi-description">
+                    За последние 12 месяцев
+                </div>
+            </article>
+
+            <!-- Среднее количество за месяц -->
+            <article class="pa-kpi">
+                <div class="pa-kpi-head">
+                    <div class="pa-kpi-label">
+                        В среднем за месяц
+                    </div>
+
+                    <div class="pa-kpi-icon pa-icon-violet">
+                        <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="M3 3v18h18M7 14l4-4 3 3 6-7"/>
+                        </svg>
+                    </div>
+                </div>
+
+                <div
+                    class="pa-kpi-value"
+                    x-text="formatNumber(analytics.average_per_month)"
+                ></div>
+
+                <div class="pa-kpi-description">
+                    Плановых окон в месяц
+                </div>
+            </article>
+
+            <!-- Наиболее активный месяц -->
+            <article class="pa-kpi">
+                <div class="pa-kpi-head">
+                    <div class="pa-kpi-label">
+                        Наиболее активный месяц
+                    </div>
+
+                    <div class="pa-kpi-icon pa-icon-green">
+                        <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3z"/>
+                        </svg>
+                    </div>
+                </div>
+
+                <div
+                    class="pa-kpi-value pa-kpi-value-text"
+                    x-text="formatMonth(analytics.peak_month)"
+                ></div>
+
+                <div class="pa-kpi-description">
+                    Максимальная активность
+                </div>
+            </article>
+
+            <!-- Пиковая нагрузка -->
+            <article class="pa-kpi">
+                <div class="pa-kpi-head">
+                    <div class="pa-kpi-label">
+                        Пиковая нагрузка
+                    </div>
+
+                    <div class="pa-kpi-icon pa-icon-amber">
+                        <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="M12 3v18M5 10l7-7 7 7"/>
+                            <path d="M5 16v5M19 16v5"/>
+                        </svg>
+                    </div>
+                </div>
+
+                <div class="pa-kpi-value">
+                    <span x-text="analytics.peak_count"></span>
+
+                    <span
+                        class="pa-kpi-unit"
+                        x-text="windowWord(analytics.peak_count)"
+                    ></span>
+                </div>
+
+                <div class="pa-kpi-description">
+                    В одном месяце
+                </div>
+            </article>
+
+        </section>
+
+        <!-- Диаграмма -->
+        <section class="pa-card pa-chart-card">
+
+            <div class="pa-chart-head">
+                <div>
+                    <h2>Количество плановых окон по месяцам</h2>
+                </div>
+
+                <div class="pa-legend">
+                    <span class="pa-legend-dot"></span>
+                    <span>Плановые окна</span>
+                </div>
+            </div>
+
+            <!-- Сообщение об отсутствии данных -->
+            <div
+                x-show="analytics.total_windows === 0"
+                class="pa-empty"
+            >
+                За анализируемый период плановых окон нет.
+            </div>
+
+            <!-- Область диаграммы -->
+            <div class="pa-chart-layout">
+
+                <!-- Вертикальная ось Y -->
+                <div class="pa-y-axis">
+                    <template
+                        x-for="tick in chartTicks()"
+                        :key="tick"
+                    >
+                        <span x-text="tick"></span>
+                    </template>
+                </div>
+
+                <!-- Область графика -->
+                <div class="pa-plot">
+
+                    <!-- Линии сетки -->
+                    <div class="pa-grid">
+                        <template
+                            x-for="tick in chartTicks()"
+                            :key="'grid-' + tick"
+                        >
+                            <div class="pa-grid-line"></div>
+                        </template>
+                    </div>
+
+                    <!-- Столбцы диаграммы -->
+                    <div class="pa-chart-bars">
+                        <template
+                            x-for="bar in chartBars()"
+                            :key="bar.month"
+                        >
+                            <div class="pa-bar-column">
+
+                                <div class="pa-bar-area">
+                                    <div
+                                        class="pa-bar"
+                                        x-bind:class="{
+                                            'is-zero': bar.count === 0
+                                        }"
+                                        x-bind:style="'height:' + bar.height + 'px'"
+                                        x-bind:title="bar.label + ': ' + bar.count + ' окон'"
+                                    >
+                                        <span
+                                            class="pa-bar-value"
+                                            x-show="bar.count > 0"
+                                            x-text="bar.count"
+                                        ></span>
+                                    </div>
+                                </div>
+
+                                <span
+                                    class="pa-x-label"
+                                    x-bind:class="{
+                                        'is-active': bar.count > 0
+                                    }"
+                                    x-text="bar.short"
+                                ></span>
+
+                            </div>
+                        </template>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Подпись под диаграммой -->
+            <div class="pa-chart-footer">
+                <span>
+                    Месяц определяется по дате начала планового окна.
+                </span>
+
+                <span>
+                    Всего:
+                    <strong x-text="analytics.total_windows"></strong>
+
+                    <span
+                        x-text="windowWord(analytics.total_windows)"
+                    ></span>
+                </span>
+            </div>
+
+        </section>
+
+    </div>
+</div>
+
+<script>
+function planningAnalytics() {
+    const root = document.getElementById("planning-analytics");
+
+    return {
+        analyticsUrl: root.dataset.analyticsUrl,
+
+        // Смещение периода относительно текущего года.
+        // 0 — текущий период, -1 — предыдущий год, 1 — следующий.
+        yearOffset: 0,
+
+        loading: false,
+        loaded: false,
+        error: "",
+
+        analytics: {
+            months: [],
+            total_windows: 0,
+            average_per_month: 0,
+            peak_month: null,
+            peak_count: 0,
+            period_start: null,
+            period_end: null
+        },
+
+        // Загрузка аналитики с сервера.
+        async loadAnalytics() {
+            this.loading = true;
+            this.error = "";
+
+            try {
+                const separator = this.analyticsUrl.includes("?")
+                    ? "&"
+                    : "?";
+
+                const response = await fetch(
+                    `${this.analyticsUrl}${separator}year_offset=${this.yearOffset}`,
+                    {
+                        headers: {
+                            "X-Requested-With": "XMLHttpRequest"
+                        }
+                    }
+                );
+
+                if (!response.ok) {
+                    throw new Error("HTTP " + response.status);
+                }
+
+                const payload = await response.json();
+
+                this.analytics = {
+                    months: Array.isArray(payload.months)
+                        ? payload.months
+                        : [],
+
+                    total_windows: Number(
+                        payload.total_windows || 0
+                    ),
+
+                    average_per_month: Number(
+                        payload.average_per_month || 0
+                    ),
+
+                    peak_month: payload.peak_month || null,
+
+                    peak_count: Number(
+                        payload.peak_count || 0
+                    ),
+
+                    period_start: payload.period_start || null,
+
+                    period_end: payload.period_end || null
+                };
+
+                this.loaded = true;
+
+            } catch (error) {
+                this.error =
+                    "Не удалось загрузить аналитику. Повторите попытку.";
+
+                console.error(
+                    "Planning analytics error:",
+                    error
+                );
+
+            } finally {
+                this.loading = false;
+            }
+        },
+
+        // Переключение анализируемого периода на год.
+        changeYear(direction) {
+            if (this.loading) {
+                return;
+            }
+
+            const nextOffset = this.yearOffset + direction;
+
+            if (nextOffset < -100 || nextOffset > 100) {
+                return;
+            }
+
+            this.yearOffset = nextOffset;
+
+            this.loadAnalytics();
+        },
+
+        // Форматирование чисел.
+        formatNumber(value) {
+            return new Intl.NumberFormat("ru-RU", {
+                minimumFractionDigits: 1,
+                maximumFractionDigits: 1
+            }).format(value);
+        },
+
+        // Форматирование названия месяца.
+        formatMonth(value) {
+            if (!value) {
+                return "Нет данных";
+            }
+
+            const parts = value.split("-").map(Number);
+
+            return new Intl.DateTimeFormat("ru-RU", {
+                month: "long",
+                year: "numeric"
+            }).format(
+                new Date(parts[0], parts[1] - 1, 1)
+            );
+        },
+
+        // Отображение анализируемого периода.
+        periodLabel() {
+            if (
+                !this.analytics.period_start ||
+                !this.analytics.period_end
+            ) {
+                return "Нет данных";
+            }
+
+            return (
+                this.formatMonth(this.analytics.period_start)
+                + " — "
+                + this.formatMonth(this.analytics.period_end)
+            );
+        },
+
+        // Правильное склонение слова "окно".
+        windowWord(value) {
+            const n = Math.abs(Number(value)) % 100;
+            const last = n % 10;
+
+            if (n > 10 && n < 20) {
+                return "окон";
+            }
+
+            if (last > 1 && last < 5) {
+                return "окна";
+            }
+
+            if (last === 1) {
+                return "окно";
+            }
+
+            return "окон";
+        },
+
+        // Максимальное значение шкалы диаграммы.
+        chartScaleMax() {
+            const maximum = Math.max(
+                0,
+                ...this.analytics.months.map(
+                    item => Number(item.count)
+                )
+            );
+
+            return Math.max(
+                4,
+                Math.ceil(maximum / 4) * 4
+            );
+        },
+
+        // Значения вертикальной оси.
+        chartTicks() {
+            const maximum = this.chartScaleMax();
+
+            return Array.from(
+                { length: 5 },
+                (_, index) => Math.round(
+                    maximum * (1 - index / 4)
+                )
+            );
+        },
+
+        // Формирование столбцов диаграммы.
+        chartBars() {
+            const maximum = this.chartScaleMax();
+            const chartHeight = 230;
+
+            return this.analytics.months.map(item => {
+                const count = Number(item.count);
+                const parts = item.month.split("-").map(Number);
+
+                const short = new Intl.DateTimeFormat("ru-RU", {
+                    month: "short"
+                }).format(
+                    new Date(parts[0], parts[1] - 1, 1)
+                ).replace(".", "");
+
+                const full = this.formatMonth(item.month);
+
+                return {
+                    month: item.month,
+                    count: count,
+                    short: short,
+                    label: full,
+
+                    height: count === 0
+                        ? 3
+                        : Math.max(
+                            6,
+                            count / maximum * chartHeight
+                        )
+                };
+            });
+        }
+    };
+}
+</script>
+
+<script
+    defer
+    src="{% static 'home/js/alpine.min.js' %}"
+></script>
+
+{% endblock content %}
